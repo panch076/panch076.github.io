@@ -23,19 +23,22 @@
     <p class="up-sub">Drop a video, get a link that plays inside Discord.</p>
 
     <section class="up-card" id="tokenCard">
-      <label for="token">GitHub token</label>
+      <label for="server">Server address</label>
+      <input id="server" class="up-full" type="text" autocomplete="off" autocorrect="off" autocapitalize="off"
+             spellcheck="false" placeholder="https://your-mint-computer.something.ts.net">
+
+      <label for="token">Upload key</label>
       <div class="up-row">
-        <input id="token" type="text" name="upload-token" autocomplete="off" autocorrect="off" autocapitalize="off"
-               spellcheck="false" data-1p-ignore data-lpignore="true" data-bwignore placeholder="github_pat_...">
+        <input id="token" type="text" name="upload-key" autocomplete="off" autocorrect="off" autocapitalize="off"
+               spellcheck="false" data-1p-ignore data-lpignore="true" data-bwignore placeholder="from the installer">
         <button id="pasteToken" type="button">Paste</button>
-        <button id="saveToken" type="button">Save token</button>
+        <button id="saveToken" type="button">Connect</button>
       </div>
       <p class="up-status" id="tokenStatus" role="status"></p>
       <p class="up-hint">
-        Needed once per browser. Create a
-        <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">fine-grained token</a>
-        limited to the <code>panch076.github.io</code> repository with
-        <b>Contents: Read and write</b>. It is kept only in this browser and sent only to api.github.com.
+        Both are printed at the end of the installer. On your Mint computer, open a terminal and run:<br>
+        <code class="up-cmd">curl -fsSL https://krishaypanchal.me/server/install.sh | sudo bash</code>
+        They are kept only in this browser.
       </p>
     </section>
 
@@ -61,7 +64,7 @@
         <button id="copy" type="button">Copy link</button>
       </div>
 
-      <button class="up-linkbtn" id="forget" type="button">Forget token on this browser</button>
+      <button class="up-linkbtn" id="forget" type="button">Disconnect this browser</button>
     </section>
 
     <section class="up-card up-hidden" id="recentCard">
@@ -72,35 +75,42 @@
 
 <script>
 (function () {
-  // The token must never be typed into a page loaded over plain http.
+  // The upload key must never be typed into a page loaded over plain http.
   if (location.protocol === "http:" && !/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) {
     location.replace("https://" + location.host + location.pathname);
     return;
   }
 
-  const OWNER = "panch076";
-  const REPO = "panch076.github.io";
-  const BRANCH = "main";
-  const DIR = "v";
-  const SITE = "https://krishaypanchal.me";
-  const MAX_BYTES = 95 * 1024 * 1024;   // GitHub rejects files over 100 MB
+  const SERVER_KEY = "upload.server";
+  const TOKEN_KEY = "upload.key";
+  const MAX_KEY = "upload.max";
   const PLAYABLE = ["mp4", "webm", "mov"];
-  const TOKEN_KEY = "upload.token";
-  const RECENT_KEY = "upload.recent";
+  ["upload.token", "upload.recent"].forEach(k => localStorage.removeItem(k)); // old GitHub version
 
   const $ = id => document.getElementById(id);
-  const api = path => `https://api.github.com/repos/${OWNER}/${REPO}/contents/${path}`;
   let picked = null;
   let busy = false;
 
-  /* ---------- token ---------- */
-  function token() { return localStorage.getItem(TOKEN_KEY) || ""; }
+  const server = () => localStorage.getItem(SERVER_KEY) || "";
+  const token = () => localStorage.getItem(TOKEN_KEY) || "";
+  const maxBytes = () => Number(localStorage.getItem(MAX_KEY)) || 500 * 1024 * 1024;
+  const connected = () => !!(server() && token());
+  const auth = t => ({ Authorization: "Bearer " + (t || token()) });
 
+  function normalizeServer(raw) {
+    let s = raw.trim().replace(/\/+$/, "");
+    if (!s) return "";
+    if (!/^https?:\/\//i.test(s)) s = "https://" + s;
+    try { return new URL(s).origin; } catch (_) { return ""; }
+  }
+
+  /* ---------- connect ---------- */
   function showCards() {
-    const has = !!token();
-    $("tokenCard").classList.toggle("up-hidden", has);
-    $("uploadCard").classList.toggle("up-hidden", !has);
-    renderRecent();
+    const on = connected();
+    $("tokenCard").classList.toggle("up-hidden", on);
+    $("uploadCard").classList.toggle("up-hidden", !on);
+    $("recentCard").classList.add("up-hidden");
+    if (on) loadRecent();
   }
 
   function tokenMsg(text, kind) {
@@ -111,7 +121,7 @@
   $("pasteToken").addEventListener("click", async () => {
     try {
       const text = await navigator.clipboard.readText();
-      if (!text.trim()) { tokenMsg("The clipboard is empty. Copy the token on GitHub first.", "err"); return; }
+      if (!text.trim()) { tokenMsg("The clipboard is empty. Copy the upload key first.", "err"); return; }
       $("token").value = text.trim();
       tokenMsg("");
     } catch (_) {
@@ -121,30 +131,33 @@
   });
 
   $("saveToken").addEventListener("click", async () => {
-    const t = $("token").value.replace(/\s+/g, "");
-    if (!t) { tokenMsg("Paste your token into the field first.", "err"); $("token").focus(); return; }
-    if (!/^(github_pat_|ghp_)[A-Za-z0-9_]+$/.test(t)) {
-      tokenMsg("That doesn't look like a GitHub token. It should start with github_pat_ (or ghp_).", "err");
-      return;
+    const srv = normalizeServer($("server").value);
+    const key = $("token").value.replace(/\s+/g, "");
+    if (!srv) { tokenMsg("Enter the server address from the installer.", "err"); $("server").focus(); return; }
+    if (!key) { tokenMsg("Enter the upload key from the installer.", "err"); $("token").focus(); return; }
+    if (location.protocol === "https:" && srv.startsWith("http:")) {
+      tokenMsg("The server address must start with https:// (the installer prints one).", "err"); return;
     }
     $("saveToken").disabled = true;
-    tokenMsg("Checking the token with GitHub...", "wait");
+    tokenMsg("Connecting to your server...", "wait");
     try {
-      const r = await fetch(`https://api.github.com/repos/${OWNER}/${REPO}`, {
-        headers: { Authorization: "Bearer " + t, Accept: "application/vnd.github+json" },
-        cache: "no-store"
-      });
-      if (r.status === 401) throw new Error("GitHub says this token is invalid or expired. Copy it again, or make a new one.");
-      if (!r.ok) throw new Error(`This token can't see the ${REPO} repository. Edit the token on GitHub and add that repository.`);
-      const repo = await r.json();
-      if (repo.permissions && !repo.permissions.push)
-        throw new Error("This token can read the repository but not write to it. Set Contents to Read and write on GitHub.");
-      localStorage.setItem(TOKEN_KEY, t);
+      let r;
+      try {
+        r = await fetch(srv + "/api/check", { headers: auth(key), cache: "no-store" });
+      } catch (_) {
+        throw new Error("Couldn't reach the server. Make sure the Mint computer is on and the address is right.");
+      }
+      if (r.status === 401) throw new Error("The server rejected that upload key. Copy it again from the installer output.");
+      if (!r.ok) throw new Error(`The server answered with status ${r.status}. Is that the right address?`);
+      const info = await r.json();
+      localStorage.setItem(SERVER_KEY, srv);
+      localStorage.setItem(TOKEN_KEY, key);
+      if (info.max_bytes) localStorage.setItem(MAX_KEY, String(info.max_bytes));
       $("token").value = "";
       tokenMsg("");
       showCards();
     } catch (err) {
-      tokenMsg(err.message || "Couldn't reach GitHub. Check your connection and try again.", "err");
+      tokenMsg(err.message, "err");
     } finally {
       $("saveToken").disabled = false;
     }
@@ -153,6 +166,7 @@
 
   $("forget").addEventListener("click", () => {
     localStorage.removeItem(TOKEN_KEY);
+    $("server").value = server();
     showCards();
   });
 
@@ -169,6 +183,7 @@
     $("status").textContent = text;
     $("status").className = "up-status" + (kind ? " up-" + kind : "");
   }
+  const DROP_TEXT = "Drop a file here, paste it, or click to choose";
 
   function pick(file) {
     if (busy || !file) return;
@@ -178,9 +193,9 @@
     $("warn").classList.add("up-hidden");
     $("progress").classList.add("up-hidden");
 
-    if (file.size > MAX_BYTES) {
-      $("dropText").textContent = "Drop a file here, paste it, or click to choose";
-      setStatus(`${file.name} is ${fmtSize(file.size)}. The limit is ${fmtSize(MAX_BYTES)}, so compress it first.`, "err");
+    if (file.size > maxBytes()) {
+      $("dropText").textContent = DROP_TEXT;
+      setStatus(`${file.name} is ${fmtSize(file.size)}. The limit is ${fmtSize(maxBytes())}, so compress it first.`, "err");
       return;
     }
     picked = file;
@@ -211,93 +226,62 @@
   window.addEventListener("dragover", e => e.preventDefault());
   window.addEventListener("drop", e => e.preventDefault());
   window.addEventListener("paste", e => {
-    if (!token()) return;
+    if (!connected()) return;
     const f = e.clipboardData && e.clipboardData.files[0];
     if (f) pick(f);
   });
 
   /* ---------- uploading ---------- */
-  function randomId() {
-    const chars = "abcdefghijkmnpqrstuvwxyz23456789";
-    const bytes = crypto.getRandomValues(new Uint8Array(6));
-    return [...bytes].map(b => chars[b % chars.length]).join("");
-  }
-  function slug(s) {
-    return s.toLowerCase().replace(/\.[a-z0-9]{1,5}$/, "")
-      .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
-  }
-  function toBase64(file) {
-    return new Promise((resolve, reject) => {
-      const r = new FileReader();
-      r.onload = () => resolve(r.result.slice(r.result.indexOf(",") + 1));
-      r.onerror = () => reject(new Error("Could not read the file."));
-      r.readAsDataURL(file);
-    });
-  }
   function request(method, url, body, onProgress) {
     return new Promise((resolve, reject) => {
       const x = new XMLHttpRequest();
       x.open(method, url);
       x.setRequestHeader("Authorization", "Bearer " + token());
-      x.setRequestHeader("Accept", "application/vnd.github+json");
-      x.setRequestHeader("X-GitHub-Api-Version", "2022-11-28");
+      if (body instanceof Blob) x.setRequestHeader("Content-Type", body.type || "application/octet-stream");
       if (onProgress) x.upload.onprogress = e => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
       x.onload = () => {
         let json = null;
         try { json = JSON.parse(x.responseText); } catch (_) {}
         resolve({ status: x.status, json });
       };
-      x.onerror = () => reject(new Error("Network error. Check your connection and try again."));
-      x.send(body);
+      x.onerror = () => reject(new Error("Lost the connection to your server. Make sure the Mint computer is on, then try again."));
+      x.send(body || null);
     });
   }
   function explain(res) {
-    const detail = res.json && res.json.message ? ` (${res.json.message})` : "";
-    if (res.status === 401) return "GitHub rejected the token. Use Forget token below and save a new one.";
-    if (res.status === 403 || res.status === 404)
-      return "The token cannot write to the site repository. It needs Contents: Read and write on panch076.github.io." + detail;
-    if (res.status === 409) return "The site changed while uploading. Try again." + detail;
-    if (res.status === 413) return "GitHub says the file is too large. Compress it and try again.";
-    if (res.status === 422) return "A file with that name already exists. Pick another link name." + detail;
-    return `Upload failed with status ${res.status}.` + detail;
+    if (res.status === 401) return "The server rejected the upload key. Use Disconnect below and connect again.";
+    if (res.json && res.json.error) return res.json.error;
+    return `Upload failed with status ${res.status}.`;
   }
 
   async function upload() {
     if (!picked || busy) return;
     const file = picked;
-    const ext = extOf(file.name) || (file.type.split("/")[1] || "bin").replace(/[^a-z0-9]/gi, "").slice(0, 5);
-    const custom = slug($("name").value);
-    const filename = (custom || randomId()) + "." + ext;
-    const path = `${DIR}/${filename}`;
+    const ext = extOf(file.name) || (file.type.split("/")[1] || "bin").replace(/[^a-z0-9]/gi, "").slice(0, 5).toLowerCase();
+    const params = new URLSearchParams({ ext, name: $("name").value.trim() });
 
     busy = true;
     $("go").disabled = true;
     $("result").classList.add("up-hidden");
     $("progress").classList.remove("up-hidden");
     $("bar").style.width = "0%";
-    setStatus("Reading file...");
+    setStatus("Uploading...");
 
     try {
-      const content = await toBase64(file);
-      const body = '{"message":' + JSON.stringify("Upload " + filename) +
-                   ',"branch":' + JSON.stringify(BRANCH) +
-                   ',"content":"' + content + '"}';
-      setStatus("Uploading...");
-      const res = await request("PUT", api(path), body, p => {
+      const res = await request("POST", `${server()}/api/upload?${params}`, file, p => {
         $("bar").style.width = (p * 100).toFixed(1) + "%";
-        setStatus(p < 1 ? `Uploading... ${(p * 100).toFixed(0)}%` : "Saving to the site...");
+        setStatus(p < 1 ? `Uploading... ${(p * 100).toFixed(0)}%` : "Saving...");
       });
-      if (res.status !== 201 && res.status !== 200) throw new Error(explain(res));
+      if (res.status !== 201) throw new Error(explain(res));
 
-      const url = `${SITE}/${path}`;
-      addRecent({ name: filename, path, url, sha: res.json.content.sha, size: file.size, at: Date.now() });
-      $("link").value = url;
+      $("link").value = res.json.url;
       $("result").classList.remove("up-hidden");
       $("bar").style.width = "100%";
+      setStatus("Done. Paste the link into Discord.", "ok");
       picked = null;
       $("name").value = "";
-      $("dropText").textContent = "Drop a file here, paste it, or click to choose";
-      waitUntilLive(url);
+      $("dropText").textContent = DROP_TEXT;
+      loadRecent();
     } catch (err) {
       setStatus(err.message, "err");
       $("go").disabled = false;
@@ -307,30 +291,6 @@
   }
   $("go").addEventListener("click", upload);
   $("name").addEventListener("keydown", e => { if (e.key === "Enter") upload(); });
-
-  /* The site rebuilds after each upload; the link 404s until that finishes. */
-  let liveTimer = null;
-  function waitUntilLive(url) {
-    clearTimeout(liveTimer);
-    const started = Date.now();
-    setStatus("Uploaded. The site is rebuilding, usually about a minute. Wait before pasting into Discord...", "wait");
-    const check = async () => {
-      let ok = false;
-      try {
-        const r = await fetch(url + "?t=" + Date.now(), { method: "HEAD", cache: "no-store" });
-        ok = r.ok;
-      } catch (_) {}
-      if ($("link").value !== url) return;
-      if (ok) {
-        setStatus("Live. Paste the link into Discord.", "ok");
-      } else if (Date.now() - started > 10 * 60 * 1000) {
-        setStatus("Still not live after 10 minutes. Check the repository's Actions tab for a failed Pages build.", "err");
-      } else {
-        liveTimer = setTimeout(check, 5000);
-      }
-    };
-    liveTimer = setTimeout(check, 15000);
-  }
 
   /* ---------- copy ---------- */
   async function copyText(text, btn) {
@@ -348,17 +308,17 @@
   $("copy").addEventListener("click", () => copyText($("link").value, $("copy")));
   $("link").addEventListener("focus", e => e.target.select());
 
-  /* ---------- recent uploads (this browser only) ---------- */
-  function recent() {
-    try { return JSON.parse(localStorage.getItem(RECENT_KEY)) || []; } catch (_) { return []; }
+  /* ---------- uploads stored on the server ---------- */
+  async function loadRecent() {
+    let files = [];
+    try {
+      const r = await fetch(server() + "/api/files", { headers: auth(), cache: "no-store" });
+      if (r.ok) files = (await r.json()).files || [];
+    } catch (_) { /* server offline; the upload card shows errors when used */ }
+    renderRecent(files);
   }
-  function addRecent(item) {
-    localStorage.setItem(RECENT_KEY, JSON.stringify([item, ...recent()].slice(0, 50)));
-    renderRecent();
-  }
-  function renderRecent() {
-    const items = recent();
-    $("recentCard").classList.toggle("up-hidden", !token() || items.length === 0);
+  function renderRecent(items) {
+    $("recentCard").classList.toggle("up-hidden", !connected() || items.length === 0);
     const ul = $("recent");
     ul.textContent = "";
     items.forEach(item => {
@@ -380,20 +340,19 @@
     });
   }
   async function remove(item, btn) {
-    if (!confirm(`Delete ${item.name} from the site? Links to it will stop working.`)) return;
+    if (!confirm(`Delete ${item.name} from your server? Links to it will stop working.`)) return;
     btn.disabled = true;
     try {
-      const body = JSON.stringify({ message: "Delete " + item.name, branch: BRANCH, sha: item.sha });
-      const res = await request("DELETE", api(item.path), body);
-      if (res.status !== 200 && res.status !== 404) throw new Error(explain(res));
-      localStorage.setItem(RECENT_KEY, JSON.stringify(recent().filter(r => r.path !== item.path)));
-      renderRecent();
+      const res = await request("DELETE", `${server()}/api/files/${encodeURIComponent(item.name)}`);
+      if (res.status !== 200) throw new Error(explain(res));
+      loadRecent();
     } catch (err) {
       btn.disabled = false;
       alert(err.message);
     }
   }
 
+  $("server").value = server();
   showCards();
 })();
 </script>
