@@ -198,7 +198,12 @@
       $("link").value = item.url;
       $("result").classList.remove("up-hidden");
       $("bar").style.width = "100%";
-      setStatus("Done. Paste the link into Discord.", "ok");
+      if (item.page_error) {
+        $("warn").textContent = item.page_error;
+        $("warn").classList.remove("up-hidden");
+      }
+      if (item.page) waitUntilLive(item.url);
+      else setStatus("Done. Paste the link into Discord.", "ok");
       picked = null;
       $("name").value = "";
       $("dropText").textContent = DROP_TEXT;
@@ -211,6 +216,32 @@
   }
   $("go").addEventListener("click", upload);
   $("name").addEventListener("keydown", e => { if (e.key === "Enter") upload(); });
+
+  /* krishaypanchal.me/v/... pages need the site to rebuild (about a minute) before they work. */
+  let liveTimer = null;
+  function waitUntilLive(url) {
+    clearTimeout(liveTimer);
+    const started = Date.now();
+    setStatus("Uploaded. The link starts working in about a minute while the site updates...", "wait");
+    const check = async () => {
+      let ok = false;
+      try {
+        const r = await fetch(url + "?t=" + Date.now(), { method: "HEAD", cache: "no-store" });
+        ok = r.ok;
+      } catch (_) {}
+      if ($("link").value !== url) return;
+      if (ok) {
+        setStatus("Ready. Paste the link into Discord.", "ok");
+      } else if (Date.now() - started > 10 * 60 * 1000) {
+        setStatus("The link still isn't working after 10 minutes. The site update may have failed; check the repository's Actions tab.", "err");
+      } else {
+        const secs = Math.round((Date.now() - started) / 1000);
+        setStatus(`Uploaded. The link starts working in about a minute while the site updates... (${secs}s)`, "wait");
+        liveTimer = setTimeout(check, 5000);
+      }
+    };
+    liveTimer = setTimeout(check, 5000);
+  }
 
   /* ---------- copy ---------- */
   async function copyText(text, btn) {

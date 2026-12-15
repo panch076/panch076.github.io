@@ -24,6 +24,7 @@ say "Installing what the server needs"
 need=()
 command -v python3 >/dev/null || need+=(python3)
 command -v curl >/dev/null || need+=(curl)
+command -v ffmpeg >/dev/null || need+=(ffmpeg)   # video size + thumbnail for Discord embeds
 if [ ${#need[@]} -gt 0 ]; then
   apt-get update -qq
   apt-get install -y -qq "${need[@]}"
@@ -48,6 +49,38 @@ EOF
 fi
 grep -q '^MIN_FREE_GB=' "$ENV_FILE" || echo 'MIN_FREE_GB=5' >> "$ENV_FILE"
 chmod 600 "$ENV_FILE"
+
+# A GitHub token lets the server publish krishaypanchal.me/v/<name> pages,
+# which is what makes Discord show a playable video for the link.
+REPO=panch076/panch076.github.io
+token_ok() {
+  curl -fsS -o /dev/null -H "Authorization: Bearer $1" "https://api.github.com/repos/$REPO" 2>/dev/null
+}
+CURRENT=$(sed -n 's/^GITHUB_TOKEN=//p' "$ENV_FILE")
+if [ -z "$CURRENT" ] || ! token_ok "$CURRENT"; then
+  say "GitHub token for krishaypanchal.me/v/... links"
+  cat <<EOF
+Make one at: https://github.com/settings/personal-access-tokens/new
+  - Repository access: Only select repositories -> $REPO
+  - Permissions: Contents -> Read and write
+Then paste it below (it won't show while you paste) and press Enter.
+Press Enter without pasting to skip; links will then use the Tailscale address.
+EOF
+  while true; do
+    TOKEN=""
+    read -rsp "GitHub token: " TOKEN < /dev/tty || true
+    echo
+    TOKEN=$(printf '%s' "$TOKEN" | tr -d '[:space:]')
+    [ -z "$TOKEN" ] && break
+    if token_ok "$TOKEN"; then
+      sed -i '/^GITHUB_TOKEN=/d' "$ENV_FILE"
+      echo "GITHUB_TOKEN=$TOKEN" >> "$ENV_FILE"
+      echo "Token works."
+      break
+    fi
+    echo "GitHub rejected that token or it can't see $REPO. Try again, or press Enter to skip."
+  done
+fi
 
 cat > /etc/systemd/system/uploader.service <<EOF
 [Unit]
@@ -111,6 +144,7 @@ cat <<EOF
    $URL
 
  Upload at https://krishaypanchal.me/upload/  (nothing to enter).
+ Links: $(grep -q '^GITHUB_TOKEN=.' "$ENV_FILE" && echo "https://krishaypanchal.me/v/<name>" || echo "$URL/v/<name>  (no GitHub token set)")
  If that address is not https://jank.stoat-torino.ts.net, the upload
  page needs updating to point at the new one.
 
