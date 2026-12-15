@@ -22,27 +22,7 @@
     <h1 class="up-title">Upload</h1>
     <p class="up-sub">Drop a video, get a link that plays inside Discord.</p>
 
-    <section class="up-card" id="tokenCard">
-      <label for="server">Server address</label>
-      <input id="server" class="up-full" type="text" autocomplete="off" autocorrect="off" autocapitalize="off"
-             spellcheck="false" placeholder="https://your-mint-computer.something.ts.net">
-
-      <label for="token">Upload key</label>
-      <div class="up-row">
-        <input id="token" type="text" name="upload-key" autocomplete="off" autocorrect="off" autocapitalize="off"
-               spellcheck="false" data-1p-ignore data-lpignore="true" data-bwignore placeholder="from the installer">
-        <button id="pasteToken" type="button">Paste</button>
-        <button id="saveToken" type="button">Connect</button>
-      </div>
-      <p class="up-status" id="tokenStatus" role="status"></p>
-      <p class="up-hint">
-        Both are printed at the end of the installer. On your Mint computer, open a terminal and run:<br>
-        <code class="up-cmd">curl -fsSL https://krishaypanchal.me/server/install.sh | sudo bash</code>
-        They are kept only in this browser.
-      </p>
-    </section>
-
-    <section class="up-card up-hidden" id="uploadCard">
+    <section class="up-card" id="uploadCard">
       <div class="up-drop" id="drop" tabindex="0" role="button" aria-label="Choose a file to upload">
         <span id="dropText">Drop a file here, paste it, or click to choose</span>
         <input id="file" type="file" accept="video/*,image/*,audio/*" hidden>
@@ -64,7 +44,6 @@
         <button id="copy" type="button">Copy link</button>
       </div>
 
-      <button class="up-linkbtn" id="forget" type="button">Disconnect this browser</button>
     </section>
 
     <section class="up-card up-hidden" id="recentCard">
@@ -75,102 +54,20 @@
 
 <script>
 (function () {
-  // The upload key must never be typed into a page loaded over plain http.
-  if (location.protocol === "http:" && !/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) {
-    location.replace("https://" + location.host + location.pathname);
-    return;
-  }
-
-  const SERVER_KEY = "upload.server";
-  const TOKEN_KEY = "upload.key";
-  const MAX_KEY = "upload.max";
+  const LOCAL = /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
+  const SERVER = (LOCAL && new URLSearchParams(location.search).get("server")) || "https://jank.stoat-torino.ts.net";
+  const RECENT_KEY = "upload.recent2";
   const PLAYABLE = ["mp4", "webm", "mov"];
-  ["upload.token", "upload.recent"].forEach(k => localStorage.removeItem(k)); // old GitHub version
+  const DROP_TEXT = "Drop a file here, paste it, or click to choose";
+  ["upload.token", "upload.recent", "upload.key", "upload.server", "upload.max"]
+    .forEach(k => localStorage.removeItem(k)); // older versions of this page
 
   const $ = id => document.getElementById(id);
   let picked = null;
   let busy = false;
+  let maxBytes = 500 * 1024 * 1024;
+  let allowed = null;
 
-  const server = () => localStorage.getItem(SERVER_KEY) || "";
-  const token = () => localStorage.getItem(TOKEN_KEY) || "";
-  const maxBytes = () => Number(localStorage.getItem(MAX_KEY)) || 500 * 1024 * 1024;
-  const connected = () => !!(server() && token());
-  const auth = t => ({ Authorization: "Bearer " + (t || token()) });
-
-  function normalizeServer(raw) {
-    let s = raw.trim().replace(/\/+$/, "");
-    if (!s) return "";
-    if (!/^https?:\/\//i.test(s)) s = "https://" + s;
-    try { return new URL(s).origin; } catch (_) { return ""; }
-  }
-
-  /* ---------- connect ---------- */
-  function showCards() {
-    const on = connected();
-    $("tokenCard").classList.toggle("up-hidden", on);
-    $("uploadCard").classList.toggle("up-hidden", !on);
-    $("recentCard").classList.add("up-hidden");
-    if (on) loadRecent();
-  }
-
-  function tokenMsg(text, kind) {
-    $("tokenStatus").textContent = text;
-    $("tokenStatus").className = "up-status" + (kind ? " up-" + kind : "");
-  }
-
-  $("pasteToken").addEventListener("click", async () => {
-    try {
-      const text = await navigator.clipboard.readText();
-      if (!text.trim()) { tokenMsg("The clipboard is empty. Copy the upload key first.", "err"); return; }
-      $("token").value = text.trim();
-      tokenMsg("");
-    } catch (_) {
-      tokenMsg("The browser blocked reading the clipboard. Click the field and press Ctrl+V (Cmd+V on Mac), or long-press and choose Paste.", "err");
-      $("token").focus();
-    }
-  });
-
-  $("saveToken").addEventListener("click", async () => {
-    const srv = normalizeServer($("server").value);
-    const key = $("token").value.replace(/\s+/g, "");
-    if (!srv) { tokenMsg("Enter the server address from the installer.", "err"); $("server").focus(); return; }
-    if (!key) { tokenMsg("Enter the upload key from the installer.", "err"); $("token").focus(); return; }
-    if (location.protocol === "https:" && srv.startsWith("http:")) {
-      tokenMsg("The server address must start with https:// (the installer prints one).", "err"); return;
-    }
-    $("saveToken").disabled = true;
-    tokenMsg("Connecting to your server...", "wait");
-    try {
-      let r;
-      try {
-        r = await fetch(srv + "/api/check", { headers: auth(key), cache: "no-store" });
-      } catch (_) {
-        throw new Error("Couldn't reach the server. Make sure the Mint computer is on and the address is right.");
-      }
-      if (r.status === 401) throw new Error("The server rejected that upload key. Copy it again from the installer output.");
-      if (!r.ok) throw new Error(`The server answered with status ${r.status}. Is that the right address?`);
-      const info = await r.json();
-      localStorage.setItem(SERVER_KEY, srv);
-      localStorage.setItem(TOKEN_KEY, key);
-      if (info.max_bytes) localStorage.setItem(MAX_KEY, String(info.max_bytes));
-      $("token").value = "";
-      tokenMsg("");
-      showCards();
-    } catch (err) {
-      tokenMsg(err.message, "err");
-    } finally {
-      $("saveToken").disabled = false;
-    }
-  });
-  $("token").addEventListener("keydown", e => { if (e.key === "Enter") $("saveToken").click(); });
-
-  $("forget").addEventListener("click", () => {
-    localStorage.removeItem(TOKEN_KEY);
-    $("server").value = server();
-    showCards();
-  });
-
-  /* ---------- picking a file ---------- */
   function fmtSize(n) {
     if (n < 1024 * 1024) return (n / 1024).toFixed(0) + " KB";
     return (n / 1024 / 1024).toFixed(1) + " MB";
@@ -183,8 +80,24 @@
     $("status").textContent = text;
     $("status").className = "up-status" + (kind ? " up-" + kind : "");
   }
-  const DROP_TEXT = "Drop a file here, paste it, or click to choose";
+  const OFFLINE = "The upload server isn't answering. The Mint computer may be off or asleep.";
 
+  /* ---------- server status ---------- */
+  async function checkServer() {
+    try {
+      const r = await fetch(SERVER + "/api/check", { cache: "no-store" });
+      const info = await r.json();
+      if (info.max_bytes) maxBytes = info.max_bytes;
+      if (info.types) allowed = info.types;
+      if ($("status").textContent === OFFLINE) setStatus("");
+      return true;
+    } catch (_) {
+      if (!picked && !busy) setStatus(OFFLINE, "err");
+      return false;
+    }
+  }
+
+  /* ---------- picking a file ---------- */
   function pick(file) {
     if (busy || !file) return;
     picked = null;
@@ -192,10 +105,15 @@
     $("result").classList.add("up-hidden");
     $("warn").classList.add("up-hidden");
     $("progress").classList.add("up-hidden");
+    $("dropText").textContent = DROP_TEXT;
 
-    if (file.size > maxBytes()) {
-      $("dropText").textContent = DROP_TEXT;
-      setStatus(`${file.name} is ${fmtSize(file.size)}. The limit is ${fmtSize(maxBytes())}, so compress it first.`, "err");
+    const ext = extOf(file.name) || extFromType(file.type);
+    if (allowed && !allowed.includes(ext)) {
+      setStatus(`.${ext || "?"} files can't be uploaded. Use a video, image or audio file.`, "err");
+      return;
+    }
+    if (file.size > maxBytes) {
+      setStatus(`${file.name} is ${fmtSize(file.size)}. The limit is ${fmtSize(maxBytes)}, so compress it first.`, "err");
       return;
     }
     picked = file;
@@ -203,11 +121,14 @@
     $("go").disabled = false;
     setStatus("");
 
-    const ext = extOf(file.name);
     if (file.type.startsWith("video/") && !PLAYABLE.includes(ext)) {
       $("warn").textContent = `Discord may not play .${ext || "this"} files inline. MP4 (H.264) and WebM are the safe choices.`;
       $("warn").classList.remove("up-hidden");
     }
+  }
+  function extFromType(type) {
+    const map = { "video/quicktime": "mov", "image/jpeg": "jpg", "audio/mpeg": "mp3" };
+    return map[type] || (type.split("/")[1] || "").replace(/[^a-z0-9]/gi, "").slice(0, 5).toLowerCase();
   }
 
   const drop = $("drop");
@@ -226,30 +147,27 @@
   window.addEventListener("dragover", e => e.preventDefault());
   window.addEventListener("drop", e => e.preventDefault());
   window.addEventListener("paste", e => {
-    if (!connected()) return;
     const f = e.clipboardData && e.clipboardData.files[0];
     if (f) pick(f);
   });
 
   /* ---------- uploading ---------- */
-  function request(method, url, body, onProgress) {
+  function request(method, url, body, headers, onProgress) {
     return new Promise((resolve, reject) => {
       const x = new XMLHttpRequest();
       x.open(method, url);
-      x.setRequestHeader("Authorization", "Bearer " + token());
-      if (body instanceof Blob) x.setRequestHeader("Content-Type", body.type || "application/octet-stream");
+      Object.entries(headers || {}).forEach(([k, v]) => x.setRequestHeader(k, v));
       if (onProgress) x.upload.onprogress = e => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
       x.onload = () => {
         let json = null;
         try { json = JSON.parse(x.responseText); } catch (_) {}
         resolve({ status: x.status, json });
       };
-      x.onerror = () => reject(new Error("Lost the connection to your server. Make sure the Mint computer is on, then try again."));
+      x.onerror = () => reject(new Error(OFFLINE));
       x.send(body || null);
     });
   }
   function explain(res) {
-    if (res.status === 401) return "The server rejected the upload key. Use Disconnect below and connect again.";
     if (res.json && res.json.error) return res.json.error;
     return `Upload failed with status ${res.status}.`;
   }
@@ -257,7 +175,7 @@
   async function upload() {
     if (!picked || busy) return;
     const file = picked;
-    const ext = extOf(file.name) || (file.type.split("/")[1] || "bin").replace(/[^a-z0-9]/gi, "").slice(0, 5).toLowerCase();
+    const ext = extOf(file.name) || extFromType(file.type);
     const params = new URLSearchParams({ ext, name: $("name").value.trim() });
 
     busy = true;
@@ -268,20 +186,22 @@
     setStatus("Uploading...");
 
     try {
-      const res = await request("POST", `${server()}/api/upload?${params}`, file, p => {
-        $("bar").style.width = (p * 100).toFixed(1) + "%";
-        setStatus(p < 1 ? `Uploading... ${(p * 100).toFixed(0)}%` : "Saving...");
-      });
+      const res = await request("POST", `${SERVER}/api/upload?${params}`, file,
+        { "Content-Type": file.type || "application/octet-stream" }, p => {
+          $("bar").style.width = (p * 100).toFixed(1) + "%";
+          setStatus(p < 1 ? `Uploading... ${(p * 100).toFixed(0)}%` : "Saving...");
+        });
       if (res.status !== 201) throw new Error(explain(res));
 
-      $("link").value = res.json.url;
+      const item = res.json;
+      addRecent({ name: item.name, url: item.url, size: item.size, at: item.at, code: item.delete_code });
+      $("link").value = item.url;
       $("result").classList.remove("up-hidden");
       $("bar").style.width = "100%";
       setStatus("Done. Paste the link into Discord.", "ok");
       picked = null;
       $("name").value = "";
       $("dropText").textContent = DROP_TEXT;
-      loadRecent();
     } catch (err) {
       setStatus(err.message, "err");
       $("go").disabled = false;
@@ -308,17 +228,16 @@
   $("copy").addEventListener("click", () => copyText($("link").value, $("copy")));
   $("link").addEventListener("focus", e => e.target.select());
 
-  /* ---------- uploads stored on the server ---------- */
-  async function loadRecent() {
-    let files = [];
-    try {
-      const r = await fetch(server() + "/api/files", { headers: auth(), cache: "no-store" });
-      if (r.ok) files = (await r.json()).files || [];
-    } catch (_) { /* server offline; the upload card shows errors when used */ }
-    renderRecent(files);
+  /* ---------- recent uploads (kept in this browser) ---------- */
+  function recent() {
+    try { return JSON.parse(localStorage.getItem(RECENT_KEY)) || []; } catch (_) { return []; }
   }
-  function renderRecent(items) {
-    $("recentCard").classList.toggle("up-hidden", !connected() || items.length === 0);
+  function saveRecent(items) { localStorage.setItem(RECENT_KEY, JSON.stringify(items.slice(0, 100))); }
+  function addRecent(item) { saveRecent([item, ...recent()]); renderRecent(); }
+
+  function renderRecent() {
+    const items = recent();
+    $("recentCard").classList.toggle("up-hidden", items.length === 0);
     const ul = $("recent");
     ul.textContent = "";
     items.forEach(item => {
@@ -340,20 +259,22 @@
     });
   }
   async function remove(item, btn) {
-    if (!confirm(`Delete ${item.name} from your server? Links to it will stop working.`)) return;
+    if (!confirm(`Delete ${item.name}? Links to it will stop working.`)) return;
     btn.disabled = true;
     try {
-      const res = await request("DELETE", `${server()}/api/files/${encodeURIComponent(item.name)}`);
+      const res = await request("DELETE", `${SERVER}/api/files/${encodeURIComponent(item.name)}`, null,
+        { "X-Delete-Code": item.code || "" });
       if (res.status !== 200) throw new Error(explain(res));
-      loadRecent();
+      saveRecent(recent().filter(r => r.name !== item.name));
+      renderRecent();
     } catch (err) {
       btn.disabled = false;
       alert(err.message);
     }
   }
 
-  $("server").value = server();
-  showCards();
+  renderRecent();
+  checkServer();
 })();
 </script>
 </body>

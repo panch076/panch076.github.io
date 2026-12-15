@@ -1,45 +1,40 @@
 #!/usr/bin/env python3
 """Small file upload server for krishaypanchal.me/upload.
 
-Stores uploads in DATA_DIR and serves them at /v/<name> with range
-support, so Discord can embed and play videos from the links.
+Anyone can upload a video, image or audio file; it is stored in DATA_DIR
+and served at /v/<name> with range support, so Discord can embed and play
+videos from the links. No key is needed to upload. Each upload returns a
+delete code that only the uploading browser keeps.
 
 Configuration (environment variables):
-  UPLOAD_TOKEN     required. The upload key the web page sends.
-  PUBLIC_URL       base URL that links are built from, e.g. https://mint.example.ts.net
-  DATA_DIR         where files are stored (default /srv/uploads)
-  PORT             port to listen on, localhost only (default 8090)
-  MAX_MB           largest upload allowed, in MB (default 500)
-  ALLOWED_ORIGINS  comma-separated pages allowed to use the API
+  PUBLIC_URL    base URL that links are built from, e.g. https://mint.example.ts.net
+  DATA_DIR      where files are stored (default /srv/uploads)
+  PORT          port to listen on, localhost only (default 8090)
+  MAX_MB        largest upload allowed, in MB (default 500)
+  MIN_FREE_GB   refuse uploads that would leave less free disk than this (default 5)
 """
+import hashlib
 import hmac
 import json
 import os
 import re
 import secrets
-import sys
+import shutil
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-TOKEN = os.environ.get("UPLOAD_TOKEN", "")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/srv/uploads"))
 PORT = int(os.environ.get("PORT", "8090"))
 BIND = os.environ.get("BIND", "127.0.0.1")
 MAX_BYTES = int(float(os.environ.get("MAX_MB", "500")) * 1024 * 1024)
-ALLOWED_ORIGINS = {
-    o.strip().rstrip("/")
-    for o in os.environ.get(
-        "ALLOWED_ORIGINS",
-        "https://krishaypanchal.me,https://www.krishaypanchal.me",
-    ).split(",")
-    if o.strip()
-}
+MIN_FREE = int(float(os.environ.get("MIN_FREE_GB", "5")) * 1024 ** 3)
 
 CHUNK = 1024 * 1024
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,59}\.[a-z0-9]{1,5}")
+# Only media is accepted, so the server can't be used as a general file host.
 TYPES = {
     "mp4": "video/mp4", "m4v": "video/mp4", "webm": "video/webm", "mov": "video/quicktime",
     "mkv": "video/x-matroska", "avi": "video/x-msvideo",
@@ -59,8 +54,17 @@ def slug(text):
     return text[:40].strip("-")
 
 
+def delete_code_path(name):
+    # Leading dot: never matches NAME_RE, so it is never served.
+    return DATA_DIR / f".del-{name}"
+
+
+def digest(code):
+    return hashlib.sha256(code.encode()).hexdigest()
+
+
 class Handler(BaseHTTPRequestHandler):
-    server_version = "uploader/1.0"
+    server_version = "uploader/2.0"
     protocol_version = "HTTP/1.1"
 
     def handle(self):
@@ -70,23 +74,10 @@ class Handler(BaseHTTPRequestHandler):
             pass  # the other side hung up, e.g. a viewer closed the video
 
     # ---------- helpers ----------
-    def discard_body(self, length):
-        while length > 0:
-            chunk = self.rfile.read(min(CHUNK, length))
-            if not chunk:
-                break
-            length -= len(chunk)
-
-    def cors(self):
-        origin = (self.headers.get("Origin") or "").rstrip("/")
-        if origin in ALLOWED_ORIGINS:
-            self.send_header("Access-Control-Allow-Origin", origin)
-            self.send_header("Vary", "Origin")
-
     def send_json(self, status, body):
         data = json.dumps(body).encode()
         self.send_response(status)
-        self.cors()
+        self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
@@ -98,9 +89,12 @@ class Handler(BaseHTTPRequestHandler):
         self.close_connection = True
         self.send_json(status, {"error": message})
 
-    def authed(self):
-        given = self.headers.get("Authorization", "")
-        return bool(TOKEN) and hmac.compare_digest(given.encode(), ("Bearer " + TOKEN).encode())
+    def discard_body(self, length):
+        while length > 0:
+            chunk = self.rfile.read(min(CHUNK, length))
+            if not chunk:
+                break
+            length -= len(chunk)
 
     def file_path(self, raw_name):
         name = unquote(raw_name)
@@ -115,9 +109,9 @@ class Handler(BaseHTTPRequestHandler):
     # ---------- routes ----------
     def do_OPTIONS(self):
         self.send_response(204)
-        self.cors()
+        self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Delete-Code")
         self.send_header("Access-Control-Max-Age", "86400")
         self.send_header("Content-Length", "0")
         self.end_headers()
@@ -129,31 +123,15 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         if url.path.startswith("/v/"):
             return self.serve_file(url.path[3:], head)
-        if url.path == "/api/check":
-            if not self.authed():
-                return self.fail(401, "Wrong upload key.")
-            return self.send_json(200, {"ok": True, "max_bytes": MAX_BYTES})
-        if url.path == "/api/files":
-            if not self.authed():
-                return self.fail(401, "Wrong upload key.")
-            files = []
-            for p in DATA_DIR.iterdir():
-                if p.is_file() and NAME_RE.fullmatch(p.name):
-                    st = p.stat()
-                    files.append({"name": p.name, "url": self.link(p.name),
-                                  "size": st.st_size, "at": int(st.st_mtime * 1000)})
-            files.sort(key=lambda f: f["at"], reverse=True)
-            return self.send_json(200, {"files": files[:100]})
-        if url.path == "/":
-            return self.send_json(200, {"ok": True})
+        if url.path in ("/", "/api/check"):
+            return self.send_json(200, {"ok": True, "max_bytes": MAX_BYTES,
+                                        "types": sorted(TYPES)})
         self.fail(404, "Not found.")
 
     def do_POST(self):
         url = urlsplit(self.path)
         if url.path != "/api/upload":
             return self.fail(404, "Not found.")
-        if not self.authed():
-            return self.fail(401, "Wrong upload key.")
         try:
             length = int(self.headers.get("Content-Length", ""))
         except ValueError:
@@ -165,8 +143,12 @@ class Handler(BaseHTTPRequestHandler):
 
         q = parse_qs(url.query)
         ext = (q.get("ext", [""])[0]).lower()
-        if not re.fullmatch(r"[a-z0-9]{1,5}", ext):
-            return self.fail(400, "The file needs an extension like .mp4.")
+        if ext not in TYPES:
+            self.discard_body(length)
+            return self.fail(415, "Only video, image and audio files can be uploaded.")
+        if shutil.disk_usage(DATA_DIR).free - length < MIN_FREE:
+            self.discard_body(length)
+            return self.fail(507, "The server is almost out of space. Delete some uploads first.")
         base = slug(q.get("name", [""])[0]) or random_id()
         name = f"{base}.{ext}"
         final = DATA_DIR / name
@@ -194,19 +176,26 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             tmp.unlink(missing_ok=True)
 
+        code = secrets.token_urlsafe(16)
+        delete_code_path(name).write_text(digest(code))
         self.send_json(201, {"name": name, "url": self.link(name), "size": length,
-                             "at": int(time.time() * 1000)})
+                             "at": int(time.time() * 1000), "delete_code": code})
 
     def do_DELETE(self):
         url = urlsplit(self.path)
         if not url.path.startswith("/api/files/"):
             return self.fail(404, "Not found.")
-        if not self.authed():
-            return self.fail(401, "Wrong upload key.")
         path = self.file_path(url.path[len("/api/files/"):])
         if path is None:
             return self.fail(400, "Bad file name.")
+        if not path.exists():
+            return self.send_json(200, {"ok": True})
+        stored = delete_code_path(path.name)
+        given = self.headers.get("X-Delete-Code", "")
+        if not stored.exists() or not given or not hmac.compare_digest(stored.read_text().strip(), digest(given)):
+            return self.fail(403, "Only the browser that uploaded this file can delete it.")
         path.unlink(missing_ok=True)
+        stored.unlink(missing_ok=True)
         self.send_json(200, {"ok": True})
 
     # ---------- file serving with range support ----------
@@ -251,20 +240,15 @@ class Handler(BaseHTTPRequestHandler):
         with open(path, "rb") as f:
             f.seek(start)
             remaining = end - start + 1
-            try:
-                while remaining:
-                    chunk = f.read(min(CHUNK, remaining))
-                    if not chunk:
-                        break
-                    self.wfile.write(chunk)
-                    remaining -= len(chunk)
-            except (BrokenPipeError, ConnectionResetError):
-                pass  # viewer stopped watching or skipped ahead
+            while remaining:
+                chunk = f.read(min(CHUNK, remaining))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                remaining -= len(chunk)
 
 
 def main():
-    if not TOKEN:
-        sys.exit("UPLOAD_TOKEN is not set.")
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     for leftover in DATA_DIR.glob(".part-*"):
         leftover.unlink(missing_ok=True)

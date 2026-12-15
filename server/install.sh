@@ -38,16 +38,15 @@ chmod 755 "$APP_DIR/uploader.py"
 chown uploader:uploader "$DATA_DIR"
 
 if [ ! -f "$ENV_FILE" ]; then
-  KEY=$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')
   cat > "$ENV_FILE" <<EOF
-UPLOAD_TOKEN=$KEY
 PUBLIC_URL=
 DATA_DIR=$DATA_DIR
 PORT=$PORT
 MAX_MB=500
-ALLOWED_ORIGINS=https://krishaypanchal.me,https://www.krishaypanchal.me
+MIN_FREE_GB=5
 EOF
 fi
+grep -q '^MIN_FREE_GB=' "$ENV_FILE" || echo 'MIN_FREE_GB=5' >> "$ENV_FILE"
 chmod 600 "$ENV_FILE"
 
 cat > /etc/systemd/system/uploader.service <<EOF
@@ -97,9 +96,8 @@ URL="https://$HOST"
 sed -i "s#^PUBLIC_URL=.*#PUBLIC_URL=$URL#" "$ENV_FILE"
 systemctl restart uploader
 
-KEY=$(sed -n 's/^UPLOAD_TOKEN=//p' "$ENV_FILE")
 sleep 2
-if curl -fsS -o /dev/null -H "Authorization: Bearer $KEY" "http://127.0.0.1:$PORT/api/check"; then
+if curl -fsS -o /dev/null "http://127.0.0.1:$PORT/api/check"; then
   STATUS="running"
 else
   STATUS="NOT responding. Check: sudo journalctl -u uploader -n 50"
@@ -108,15 +106,15 @@ fi
 cat <<EOF
 
 =====================================================================
- Upload server is $STATUS.
+ Upload server is $STATUS at:
 
- Open https://krishaypanchal.me/upload/ and enter:
+   $URL
 
-   Server address:  $URL
-   Upload key:      $KEY
+ Upload at https://krishaypanchal.me/upload/  (nothing to enter).
+ If that address is not https://jank.stoat-torino.ts.net, the upload
+ page needs updating to point at the new one.
 
  Files are stored in $DATA_DIR on this computer.
  Links only work while this computer is on and awake.
- To see the key again:  sudo grep UPLOAD_TOKEN $ENV_FILE
 =====================================================================
 EOF
