@@ -175,3 +175,8 @@
   #recent li { flex-wrap: wrap; }
   #recent li a { flex-basis: 100%; }
 }
+
+/* Show the token as dots without making it a password field,
+   so password managers and paste blockers leave it alone. */
+#token { -webkit-text-security: disc; text-security: disc; }
+#token:placeholder-shown { -webkit-text-security: none; text-security: none; }

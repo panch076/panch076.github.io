@@ -25,9 +25,12 @@
     <section class="up-card" id="tokenCard">
       <label for="token">GitHub token</label>
       <div class="up-row">
-        <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="github_pat_...">
+        <input id="token" type="text" name="upload-token" autocomplete="off" autocorrect="off" autocapitalize="off"
+               spellcheck="false" data-1p-ignore data-lpignore="true" data-bwignore placeholder="github_pat_...">
+        <button id="pasteToken" type="button">Paste</button>
         <button id="saveToken" type="button">Save token</button>
       </div>
+      <p class="up-status" id="tokenStatus" role="status"></p>
       <p class="up-hint">
         Needed once per browser. Create a
         <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">fine-grained token</a>
@@ -100,12 +103,51 @@
     renderRecent();
   }
 
-  $("saveToken").addEventListener("click", () => {
-    const t = $("token").value.trim();
-    if (!t) { $("token").focus(); return; }
-    localStorage.setItem(TOKEN_KEY, t);
-    $("token").value = "";
-    showCards();
+  function tokenMsg(text, kind) {
+    $("tokenStatus").textContent = text;
+    $("tokenStatus").className = "up-status" + (kind ? " up-" + kind : "");
+  }
+
+  $("pasteToken").addEventListener("click", async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (!text.trim()) { tokenMsg("The clipboard is empty. Copy the token on GitHub first.", "err"); return; }
+      $("token").value = text.trim();
+      tokenMsg("");
+    } catch (_) {
+      tokenMsg("The browser blocked reading the clipboard. Click the field and press Ctrl+V (Cmd+V on Mac), or long-press and choose Paste.", "err");
+      $("token").focus();
+    }
+  });
+
+  $("saveToken").addEventListener("click", async () => {
+    const t = $("token").value.replace(/\s+/g, "");
+    if (!t) { tokenMsg("Paste your token into the field first.", "err"); $("token").focus(); return; }
+    if (!/^(github_pat_|ghp_)[A-Za-z0-9_]+$/.test(t)) {
+      tokenMsg("That doesn't look like a GitHub token. It should start with github_pat_ (or ghp_).", "err");
+      return;
+    }
+    $("saveToken").disabled = true;
+    tokenMsg("Checking the token with GitHub...", "wait");
+    try {
+      const r = await fetch(`https://api.github.com/repos/${OWNER}/${REPO}`, {
+        headers: { Authorization: "Bearer " + t, Accept: "application/vnd.github+json" },
+        cache: "no-store"
+      });
+      if (r.status === 401) throw new Error("GitHub says this token is invalid or expired. Copy it again, or make a new one.");
+      if (!r.ok) throw new Error(`This token can't see the ${REPO} repository. Edit the token on GitHub and add that repository.`);
+      const repo = await r.json();
+      if (repo.permissions && !repo.permissions.push)
+        throw new Error("This token can read the repository but not write to it. Set Contents to Read and write on GitHub.");
+      localStorage.setItem(TOKEN_KEY, t);
+      $("token").value = "";
+      tokenMsg("");
+      showCards();
+    } catch (err) {
+      tokenMsg(err.message || "Couldn't reach GitHub. Check your connection and try again.", "err");
+    } finally {
+      $("saveToken").disabled = false;
+    }
   });
   $("token").addEventListener("keydown", e => { if (e.key === "Enter") $("saveToken").click(); });
 
